@@ -28,3 +28,6 @@ ocr = [
 
 [project.scripts]
 kb-ingest-worker = "kb_ingest.worker:main"
+
+[tool.setuptools.packages.find]
+include = ["kb_ingest*"]
