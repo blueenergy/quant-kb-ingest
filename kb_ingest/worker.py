@@ -525,6 +525,16 @@ def main(argv: Optional[List[str]] = None) -> int:  # pragma: no cover - CLI glu
     db = make_db(settings.mongo_uri, settings.kb_db_name)
     repo = KbRepository(db)
     repo.ensure_indexes()
+    from .facts import FactsRunner, ResearchFactStore
+
+    facts_db = make_db(settings.mongo_uri, settings.research_facts_db_name)
+    facts_store = ResearchFactStore(facts_db)
+    facts_store.ensure_indexes()
+    facts_runner = FactsRunner(
+        facts_store,
+        extractor_version=settings.facts_extractor_version,
+        confidence_auto=settings.facts_confidence_auto,
+    )
     client = WeKnoraIngestClient(
         settings.weknora_base_url,
         settings.weknora_kb_id,
@@ -533,7 +543,9 @@ def main(argv: Optional[List[str]] = None) -> int:  # pragma: no cover - CLI glu
         timeout=settings.weknora_timeout_seconds,
     )
     try:
-        pipeline = build_pipeline(repo, settings, weknora=client)
+        pipeline = build_pipeline(
+            repo, settings, weknora=client, facts_runner=facts_runner
+        )
         worker = IngestWorker(repo, pipeline, settings)
         if args.once:
             worked = worker.run_once()
