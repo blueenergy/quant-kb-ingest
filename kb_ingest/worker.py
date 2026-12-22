@@ -525,7 +525,8 @@ def main(argv: Optional[List[str]] = None) -> int:  # pragma: no cover - CLI glu
     db = make_db(settings.mongo_uri, settings.kb_db_name)
     repo = KbRepository(db)
     repo.ensure_indexes()
-    from .facts import FactsRunner, ResearchFactStore
+    from .facts.runner import FactsRunner
+    from .facts.store import ResearchFactStore
 
     facts_db = make_db(settings.mongo_uri, settings.research_facts_db_name)
     facts_store = ResearchFactStore(facts_db)
