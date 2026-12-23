@@ -52,6 +52,8 @@ class FakeWeKnora:
         self.uploads = []
         self.reparsed = []
         self.waited = []
+        self.deleted = []
+        self.knowledge = {}
         self.counter = 0
         self.fail_upload = False
 
@@ -60,6 +62,7 @@ class FakeWeKnora:
             raise RuntimeError("weknora upload failed")
         self.counter += 1
         kid = f"k-{self.counter}"
+        self.knowledge[kid] = file_bytes
         self.uploads.append(
             {
                 "id": kid,
@@ -70,6 +73,15 @@ class FakeWeKnora:
             }
         )
         return {"id": kid}
+
+    def download_knowledge(self, kid):
+        if kid not in self.knowledge:
+            raise RuntimeError("HTTP 404: not found")
+        return self.knowledge[kid]
+
+    def delete_knowledge(self, kid):
+        self.deleted.append(kid)
+        self.knowledge.pop(kid, None)
 
     def wait_for_ready(self, ids, **kwargs):
         self.waited.append(list(ids))
@@ -179,11 +191,14 @@ def test_retry_reuses_uploaded_knowledge_roles(tmp_path):
     )
     # Simulate a previous attempt that uploaded the body, then crashed before
     # writing back document status.
+    from kb_ingest.preprocess.classify import sha256_bytes
+
+    weknora.knowledge["k-existing"] = PDF
     repo.update_document(
         doc_id,
         {
             "knowledge_roles": {
-                "body": {"knowledge_id": "k-existing"},
+                "body": {"knowledge_id": "k-existing", "sha256": sha256_bytes(PDF)},
                 "tables": {},
             }
         },
@@ -194,6 +209,52 @@ def test_retry_reuses_uploaded_knowledge_roles(tmp_path):
     assert weknora.uploads == []
     doc = repo.get_document(doc_id)
     assert doc["status"] == "active"
+
+
+def test_changed_table_companion_replaces_stale_knowledge(tmp_path):
+    db = mongomock.MongoClient()["finance"]
+    repo = KbRepository(db)
+    repo.ensure_indexes()
+    doc_id, _, _ = _seed(repo, tmp_path)
+    from kb_ingest.preprocess.classify import sha256_bytes
+
+    old_md = b"# old table markdown without header\n"
+    weknora = FakeWeKnora()
+    weknora.knowledge["k-old"] = old_md
+    repo.update_document(
+        doc_id,
+        {
+            "knowledge_roles": {
+                "body": {"knowledge_id": "k-body", "sha256": sha256_bytes(PDF)},
+                "tables": {
+                    "2": {"knowledge_id": "k-old", "page": 2, "table_ids": ["tbl_old"]}
+                },
+            }
+        },
+    )
+    weknora.knowledge["k-body"] = PDF
+    settings = _settings(tmp_path)
+    pipeline = IngestPipeline(
+        repo,
+        settings,
+        weknora,
+        classifier=lambda *a, **k: _classification(table_pages=[2]),
+        table_extractor=lambda *a, **k: [
+            {
+                "page": 2,
+                "index": 0,
+                "rows": [["项目", "2025A"], ["营业收入(亿元)", "1721"]],
+                "source_kind": "native",
+            }
+        ],
+    )
+    job = repo.claim_next_job("w")
+    result = pipeline.process(job)
+    assert weknora.deleted == ["k-old"]
+    assert len(weknora.uploads) == 1
+    new_id = result["knowledge_ids"][-1]
+    assert new_id != "k-old"
+    assert weknora.knowledge[new_id].decode().startswith("# 测试年报")
 
 
 def test_scanned_document_uses_ocr_output_and_ocr_tables(tmp_path):

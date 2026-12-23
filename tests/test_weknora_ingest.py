@@ -142,3 +142,22 @@ def test_upload_file_recovers_existing_id_on_duplicate_409():
         data = client.upload_file(b"abc", "B01_body.pdf", {"doc_id": "B01"})
     assert data["id"] == "k-existing"
     assert data["parse_status"] == "completed"
+
+
+def test_download_and_delete_knowledge_use_guarded_endpoints():
+    seen = []
+
+    def handler(request):
+        if request.url.path.endswith("/auth/login"):
+            return httpx.Response(200, json={"token": "tok"})
+        seen.append((request.method, request.url.path))
+        if request.method == "GET":
+            return httpx.Response(200, content=b"markdown bytes")
+        return httpx.Response(200, json={"success": True})
+
+    with _client(handler) as client:
+        assert client.download_knowledge("k-1") == b"markdown bytes"
+        client.delete_knowledge("k-1")
+    assert seen[0][1].endswith("/knowledge/k-1/download")
+    assert seen[1][0] == "DELETE"
+    assert seen[1][1].endswith("/knowledge/k-1")

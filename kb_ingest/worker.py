@@ -356,6 +356,25 @@ class IngestPipeline:
     def _save_roles(self, doc_id: str, roles: Mapping[str, Any]) -> None:
         self.repo.update_document(doc_id, {"knowledge_roles": dict(roles)})
 
+    def _existing_matches(
+        self, role: Mapping[str, Any], file_bytes: bytes
+    ) -> bool:
+        """Check whether a previously uploaded knowledge still has this content."""
+        kid = str(role.get("knowledge_id") or "")
+        if not kid:
+            return False
+        digest = sha256_bytes(file_bytes)
+        if str(role.get("sha256") or "") == digest:
+            return True
+        try:
+            remote = self.weknora.download_knowledge(kid)
+        except Exception as exc:
+            text = str(exc)
+            if "HTTP 404" in text or "not found" in text.lower():
+                return False
+            raise
+        return sha256_bytes(remote) == digest
+
     def _upload_body(
         self,
         doc: Mapping[str, Any],
@@ -365,9 +384,17 @@ class IngestPipeline:
     ) -> str:
         doc_id = str(doc["doc_id"])
         roles = self._roles(doc)
-        existing = (roles.get("body") or {}).get("knowledge_id")
+        existing_role = dict(roles.get("body") or {})
+        existing = existing_role.get("knowledge_id")
+        digest = sha256_bytes(processed_bytes)
         if existing:
-            return str(existing)
+            if self._existing_matches(existing_role, processed_bytes):
+                if str(existing_role.get("sha256") or "") != digest:
+                    existing_role["sha256"] = digest
+                    roles["body"] = existing_role
+                    self._save_roles(doc_id, roles)
+                return str(existing)
+            self.weknora.delete_knowledge(str(existing))
         metadata = {
             "doc_id": doc_id,
             "title": doc.get("title", ""),
@@ -392,6 +419,7 @@ class IngestPipeline:
             "knowledge_id": kid,
             "filename": f"{doc_id}_body.pdf",
             "file": str(processed_pdf),
+            "sha256": digest,
         }
         self._save_roles(doc_id, roles)
         return kid
@@ -406,8 +434,7 @@ class IngestPipeline:
         table_roles: Dict[str, Dict[str, Any]] = dict(roles.get("tables") or {})
         for page, tables in companions.items():
             key = str(page)
-            if (table_roles.get(key) or {}).get("knowledge_id"):
-                continue
+            existing_role = dict(table_roles.get(key) or {})
             table_ids = [t.table_id for t in tables]
             markdown = tables_to_companion_markdown(
                 str(doc.get("title") or doc_id),
@@ -415,9 +442,20 @@ class IngestPipeline:
                 tables,
                 doc_id=doc_id,
             )
+            markdown_bytes = markdown.encode("utf-8")
+            digest = sha256_bytes(markdown_bytes)
+            if existing_role.get("knowledge_id"):
+                if self._existing_matches(existing_role, markdown_bytes):
+                    if str(existing_role.get("sha256") or "") != digest:
+                        existing_role["sha256"] = digest
+                        table_roles[key] = existing_role
+                        roles["tables"] = table_roles
+                        self._save_roles(doc_id, roles)
+                    continue
+                self.weknora.delete_knowledge(str(existing_role["knowledge_id"]))
             filename = f"{doc_id}_table_p{page}.md"
             data = self.weknora.upload_file(
-                markdown.encode("utf-8"),
+                markdown_bytes,
                 filename,
                 companion_metadata(doc, page=page, table_ids=table_ids),
                 content_type="text/markdown",
@@ -428,6 +466,7 @@ class IngestPipeline:
                 "page": page,
                 "table_ids": table_ids,
                 "filename": filename,
+                "sha256": digest,
             }
             roles["tables"] = table_roles
             self._save_roles(doc_id, roles)

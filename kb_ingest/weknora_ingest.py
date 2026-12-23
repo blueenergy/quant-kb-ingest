@@ -160,6 +160,17 @@ class WeKnoraIngestClient:
         payload = resp.json()
         return payload.get("data") or payload
 
+    def download_knowledge(self, knowledge_id: str) -> bytes:
+        resp = self._request("GET", f"/knowledge/{knowledge_id}/download")
+        return resp.content
+
+    def delete_knowledge(self, knowledge_id: str) -> None:
+        self._request(
+            "DELETE",
+            f"/knowledge/{knowledge_id}",
+            accepted_statuses=(404,),
+        )
+
     def reparse(self, knowledge_id: str) -> None:
         self._request("POST", f"/knowledge/{knowledge_id}/reparse", json={})
 
