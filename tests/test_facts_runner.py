@@ -88,3 +88,32 @@ def test_runner_keeps_rule_facts_when_llm_raises():
     result = runner.run_for_doc(_doc(), [_table()], snippets=[object()])
     assert result["stored"] == 1
     assert result["dropped_llm"][0]["reason"].startswith("llm_error")
+
+
+def test_runner_keeps_first_rule_fact_on_duplicate_id():
+    db = mongomock.MongoClient()["quant_data"]
+    store = ResearchFactStore(db)
+    store.ensure_indexes()
+    table_precise = clean_table(
+        [
+            ["项目", "2026E"],
+            ["营业收入（百万元）", "175,300.5"],
+        ],
+        doc_id="B01",
+        page=2,
+        caption="单位：百万元",
+    ).to_mongo()
+    table_rounded = clean_table(
+        [
+            ["项目", "2026E"],
+            ["营业收入（百万元）", "175,300"],
+        ],
+        doc_id="B01",
+        page=3,
+        caption="单位：百万元",
+    ).to_mongo()
+    runner = FactsRunner(store)
+    result = runner.run_for_doc(_doc(), [table_precise, table_rounded])
+    assert result["stored"] == 1
+    assert result["facts"][0]["value_cny"] == "175300500000"
+    assert result["facts"][0]["page"] == 2

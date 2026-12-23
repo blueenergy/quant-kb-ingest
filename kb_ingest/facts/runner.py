@@ -53,10 +53,15 @@ class FactsRunner:
                 dropped = [{"reason": f"llm_error: {exc}"}]
         combined: Dict[str, Dict[str, Any]] = {}
         # Rules win on identical fact_id (deterministic, higher precision).
+        # When two rule tables repeat the same fact, keep the first (page
+        # order); summary/forecast tables often carry more decimal precision
+        # than rounded statement tables later in the document.
         for fact in llm_facts:
             combined[fact["fact_id"]] = fact
+        rule_by_id = {}
         for fact in rule_result.facts:
-            combined[fact["fact_id"]] = fact
+            rule_by_id.setdefault(fact["fact_id"], fact)
+        combined.update(rule_by_id)
         facts = list(combined.values())
         return {
             "facts": facts,
