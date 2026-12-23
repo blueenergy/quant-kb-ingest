@@ -134,7 +134,14 @@ class IngestPipeline:
             raise IngestError("document has no stored_path")
         path = Path(stored_path)
         if not path.exists():
-            raise IngestError(f"stored file missing: {stored_path}")
+            # quant-api writes container paths (e.g. /app/kb_uploads/...);
+            # the host worker sees the same bind-mounted files under its own
+            # upload_dir. Resolve by filename as a fallback.
+            candidate = Path(self.settings.upload_dir) / Path(stored_path).name
+            if candidate.exists():
+                path = candidate
+            else:
+                raise IngestError(f"stored file missing: {stored_path}")
         pdf_bytes = path.read_bytes()
         sha = sha256_bytes(pdf_bytes)
         expected = str(doc.get("sha256") or job.get("sha256") or "")
@@ -317,6 +324,7 @@ class IngestPipeline:
                 page=int(item.get("page") or 1),
                 table_index=int(item.get("index") or 0),
                 caption=str(item.get("caption") or ""),
+                header_hint=item.get("page_header") or None,
                 source_kind=str(item.get("source_kind") or "native"),
                 min_rows=self.settings.table_min_rows,
                 min_cols=self.settings.table_min_cols,

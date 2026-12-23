@@ -151,6 +151,54 @@ def classify_pdf(
     )
 
 
+def infer_header_from_blocks(
+    blocks: Sequence[Sequence[Any]],
+    bbox: Sequence[float],
+    col_count: int,
+    *,
+    max_gap: float = 30.0,
+) -> List[str]:
+    """Recover a table header that PyMuPDF left outside the detected bbox.
+
+    Financial PDFs often place the column header row immediately above the
+    ruled grid, so ``find_tables`` omits it.  Pick the closest text block
+    above the table with horizontal overlap whose line/whitespace tokens fill
+    exactly the table's columns and contain at least one period token.
+    """
+    if col_count < 2 or len(bbox) < 4:
+        return []
+    left, top, right, bottom = (float(v) for v in bbox[:4])
+    candidates: List[tuple[float, str]] = []
+    for block in blocks or []:
+        if len(block) < 5:
+            continue
+        x0, y0, x1, y1 = (float(v) for v in block[:4])
+        text = str(block[4] or "")
+        if y1 > top + 2.0 or top - y1 > max_gap:
+            continue
+        overlap = min(x1, right) - max(x0, left)
+        if overlap <= 0 or overlap < 0.4 * max(1.0, x1 - x0):
+            continue
+        if not text.strip():
+            continue
+        candidates.append((y1, text))
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    for _, text in candidates:
+        tokens: List[str] = []
+        for line in text.splitlines():
+            tokens.extend(line.split())
+        if len(tokens) != col_count:
+            continue
+        if any(
+            len(tok) >= 4
+            and tok[:4].isdigit()
+            and tok[:4].startswith(("19", "20"))
+            for tok in tokens
+        ):
+            return [tok.strip() for tok in tokens]
+    return []
+
+
 def extract_native_tables(
     pdf_bytes: bytes, pages: Optional[Sequence[int]] = None
 ) -> List[Dict[str, Any]]:
@@ -180,12 +228,24 @@ def extract_native_tables(
                 except Exception:
                     continue
                 bbox = getattr(table, "bbox", None)
+                header_hint: List[str] = []
+                if bbox:
+                    try:
+                        blocks = page.get_text("blocks") or []
+                        header_hint = infer_header_from_blocks(
+                            blocks,
+                            bbox,
+                            int(getattr(table, "col_count", 0) or 0),
+                        )
+                    except Exception:
+                        header_hint = []
                 out.append(
                     {
                         "page": page_no,
                         "index": index,
                         "rows": rows,
                         "bbox": list(bbox) if bbox else None,
+                        "page_header": header_hint,
                     }
                 )
     finally:

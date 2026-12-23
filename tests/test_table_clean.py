@@ -103,3 +103,41 @@ def test_companion_markdown_and_metadata():
     assert meta["chunk_kind"] == "table"
     assert meta["page"] == 6
     assert meta["table_ids"] == [table.table_id]
+
+
+def test_header_hint_recovers_external_header_and_no_data_promotion():
+    # B01 page 2: PyMuPDF detects only the data rows; the period header sits
+    # above the table bbox and is recovered as header_hint.
+    rows = [
+        ["营业收入(亿元)", "1721", "1753", "1834", "1924"],
+        ["EPS(元/股)", "65.85", "66.87", "70.66", "75.16"],
+        ["市盈率(P/E)", "21.91", "21.57", "20.42", "19.19"],
+    ]
+    hint = ["项目\\年度", "2025A", "2026E", "2027E", "2028E"]
+    table = clean_table(rows, doc_id="B01", page=2, header_hint=hint)
+    assert table is not None
+    assert table.header == hint
+    assert table.rows[0] == ["营业收入(亿元)", "1721", "1753", "1834", "1924"]
+    assert "2025A" in table.periods
+
+
+def test_title_row_before_period_header_is_skipped():
+    # B01 page 3: a one-cell title row precedes the real 10-column header.
+    rows = [
+        ["财务报表和主要财务比率", "", "", "", "", "", "", "", "", ""],
+        ["财务报表(亿元)", "2025A", "2026E", "2027E", "2028E", "主要财务比率", "2025A", "2026E", "2027E", "2028E"],
+        ["利润表", "", "", "", "", "成长能力", "", "", "", ""],
+        ["营业收入", "1721", "1753", "1834", "1924", "营业收入", "-1.2%", "1.9%", "4.7%", "4.9%"],
+    ]
+    table = clean_table(rows, doc_id="B01", page=3)
+    assert table is not None
+    assert table.caption == "财务报表和主要财务比率"
+    assert table.header[1:5] == ["2025A", "2026E", "2027E", "2028E"]
+    assert table.header[6:10] == ["2025A", "2026E", "2027E", "2028E"]
+    assert table.rows[0][0] == "利润表"
+    assert table.rows[1][0] == "营业收入"
+
+
+def test_unit_helper_recognizes_per_share():
+    assert table_unit_from_text("EPS(元/股)") == "元/股"
+    assert table_unit_from_text("每股收益（元）") == "元"

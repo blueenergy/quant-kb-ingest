@@ -58,3 +58,16 @@ def test_fully_empty_document_with_images_is_scanned():
     signals = [PageSignal(page=1, text_chars=0, has_images=True)]
     result = classify_signals(signals)
     assert result.is_scanned is True
+
+
+def test_infer_header_from_blocks_recovers_page_text_header():
+    from kb_ingest.preprocess.classify import infer_header_from_blocks
+
+    blocks = [
+        [235.4, 113.9, 547.3, 121.8, "项目\\年度\n2025A\n2026E\n2027E\n2028E\n", 0, 0],
+        [235.4, 130.0, 547.3, 137.9, "营业收入（亿元）\n1721\n1753\n1834\n1924\n", 0, 0],
+    ]
+    header = infer_header_from_blocks(
+        blocks, [232.3, 125.7, 550.1, 270.7], 5
+    )
+    assert header == ["项目\\年度", "2025A", "2026E", "2027E", "2028E"]

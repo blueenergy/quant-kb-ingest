@@ -167,10 +167,50 @@ def _doc_default_period(doc: Mapping[str, Any]) -> Tuple[Optional[str], str]:
 def _table_headers_rows(table: Mapping[str, Any]) -> Tuple[List[str], List[List[str]]]:
     header = list(table.get("header") or [])
     rows = [list(r) for r in (table.get("rows") or [])]
-    if not header and rows:
-        header = rows[0]
-        rows = rows[1:]
+    # A table without a detected header keeps every row as data.  Promoting
+    # the first data row would misread its numeric values as column headers.
     return header, rows
+
+
+_CNY_UNITS = {
+    "元",
+    "千元",
+    "万元",
+    "十万元",
+    "百万元",
+    "千万元",
+    "亿元",
+}
+
+
+def _table_segments(
+    header_periods: Sequence[Optional[Tuple[str, str]]], max_width: int
+) -> Tuple[List[Tuple[int, List[int]]], bool]:
+    """Split side-by-side financial tables into (label_col, data_cols) segments.
+
+    A period-header run belongs to the label column immediately to its left,
+    e.g. ``[近况 label, 2025A, 2026E, 主要比率, 2025A, 2026E]`` yields two
+    segments.  Tables without period headers fall back to a single label
+    column at 0.
+    """
+    runs: List[List[int]] = []
+    current: List[int] = []
+    for idx, period in enumerate(header_periods):
+        if period is not None:
+            current.append(idx)
+        elif current:
+            runs.append(current)
+            current = []
+    if current:
+        runs.append(current)
+    segments = [
+        (run[0] - 1, run)
+        for run in runs
+        if run and run[0] >= 1
+    ]
+    if segments:
+        return segments, True
+    return [(0, list(range(1, max(1, max_width))))], False
 
 
 def extract_facts_from_tables(
@@ -190,74 +230,97 @@ def extract_facts_from_tables(
             " ".join(header)
         ) or table.get("unit")
         header_periods = [parse_header_period(h) for h in header]
+        max_width = max([len(header)] + [len(r) for r in rows] + [1])
+        segments, has_period_header = _table_segments(
+            header_periods, max_width
+        )
         for row in rows:
             if not row:
                 continue
-            label = clean_cell(row[0])
-            metric = match_metric_label(label)
-            if metric is None:
-                continue
-            spec = metric_spec(metric)
-            row_unit = table_unit_from_text(label)
-            for col in range(1, len(row)):
-                cell_raw = clean_cell(row[col])
-                if not cell_raw:
+            for label_col, data_cols in segments:
+                if label_col >= len(row):
                     continue
-                parsed = parse_numeric_cell(cell_raw)
-                if parsed is None:
-                    out.skipped.append(
-                        {"table_id": table.get("table_id"), "label": label, "cell": cell_raw, "reason": "non_numeric"}
-                    )
+                label = clean_cell(row[label_col])
+                if not label:
                     continue
-                unit = parsed.unit or row_unit or default_unit
-                if spec["unit"] == "PERCENT":
-                    if unit not in (None, "%"):
-                        # growth columns (%) in headers without % unit should
-                        # still be percent; only reject clearly non-percent unit.
-                        pass
-                    unit = "%"
-                elif spec["unit"] == "CNY":
-                    if unit in (None, "%"):
+                metric = match_metric_label(label)
+                if metric is None:
+                    continue
+                spec = metric_spec(metric)
+                row_unit = table_unit_from_text(label)
+                for col in data_cols:
+                    if col >= len(row):
+                        continue
+                    cell_raw = clean_cell(row[col])
+                    if not cell_raw:
+                        continue
+                    parsed = parse_numeric_cell(cell_raw)
+                    if parsed is None:
                         out.skipped.append(
-                            {"table_id": table.get("table_id"), "label": label, "cell": cell_raw, "reason": "missing_unit"}
+                            {"table_id": table.get("table_id"), "label": label, "cell": cell_raw, "reason": "non_numeric"}
                         )
                         continue
-                elif spec["unit"] == "CNY_PER_SHARE":
-                    unit = "元/股" if unit in (None, "", "元") else unit
-                elif spec["unit"] == "TIMES":
-                    unit = unit or "倍"
-                col_header = clean_cell(header[col]) if col < len(header) else ""
-                period_info = _column_period_basis(
-                    header_periods, col, (doc_period, doc_basis)
-                )
-                if period_info is None:
-                    out.skipped.append(
-                        {"table_id": table.get("table_id"), "label": label, "cell": cell_raw, "reason": "no_period"}
+                    spec_unit = spec["unit"]
+                    if spec_unit == "PERCENT":
+                        unit = "%"
+                    elif spec_unit == "CNY":
+                        raw_unit = parsed.unit or row_unit
+                        if raw_unit is None:
+                            raw_unit = default_unit
+                        if raw_unit not in _CNY_UNITS:
+                            out.skipped.append(
+                                {"table_id": table.get("table_id"), "label": label, "cell": cell_raw, "reason": "missing_unit"}
+                            )
+                            continue
+                        unit = raw_unit
+                    elif spec_unit == "CNY_PER_SHARE":
+                        # Per-share rows carry their own 元/股 or (元) label;
+                        # never inherit an amount default such as 亿元.
+                        per_share = parsed.unit or row_unit
+                        if per_share not in (None, "元", "元/股"):
+                            out.skipped.append(
+                                {"table_id": table.get("table_id"), "label": label, "cell": cell_raw, "reason": "invalid_unit"}
+                            )
+                            continue
+                        unit = "元/股"
+                    elif spec_unit == "TIMES":
+                        unit = "倍"
+                    else:
+                        unit = parsed.unit or row_unit or default_unit
+                    col_header = clean_cell(header[col]) if col < len(header) else ""
+                    period_info = _column_period_basis(
+                        header_periods, col, (doc_period, doc_basis)
                     )
-                    continue
-                period, basis = period_info
-                quote = f"{label} | {col_header}: {cell_raw}" if col_header else f"{label}: {cell_raw}"
-                try:
-                    fact = make_fact(
-                        doc=doc,
-                        metric=metric,
-                        page=page,
-                        quote=quote,
-                        value_raw=str(parsed.value),
-                        unit_raw=unit,
-                        period=period,
-                        period_basis=basis,
-                        caliber="reported",
-                        confidence=0.96,
-                        extractor_version=extractor_version,
-                        model="rules",
-                        confidence_auto=confidence_auto,
-                        extra_key=f"{table.get('table_id')}:{label}:{col_header}",
-                    )
-                except Exception as exc:
-                    out.skipped.append(
-                        {"table_id": table.get("table_id"), "label": label, "cell": cell_raw, "reason": str(exc)}
-                    )
-                    continue
-                out.facts.append(fact)
+                    if period_info is None or (
+                        not has_period_header and len(data_cols) > 1
+                    ):
+                        out.skipped.append(
+                            {"table_id": table.get("table_id"), "label": label, "cell": cell_raw, "reason": "no_period"}
+                        )
+                        continue
+                    period, basis = period_info
+                    quote = f"{label} | {col_header}: {cell_raw}" if col_header else f"{label}: {cell_raw}"
+                    try:
+                        fact = make_fact(
+                            doc=doc,
+                            metric=metric,
+                            page=page,
+                            quote=quote,
+                            value_raw=str(parsed.value),
+                            unit_raw=unit,
+                            period=period,
+                            period_basis=basis,
+                            caliber="reported",
+                            confidence=0.96,
+                            extractor_version=extractor_version,
+                            model="rules",
+                            confidence_auto=confidence_auto,
+                            extra_key=f"{table.get('table_id')}:{label}:{col_header}",
+                        )
+                    except Exception as exc:
+                        out.skipped.append(
+                            {"table_id": table.get("table_id"), "label": label, "cell": cell_raw, "reason": str(exc)}
+                        )
+                        continue
+                    out.facts.append(fact)
     return out

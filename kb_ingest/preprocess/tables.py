@@ -19,6 +19,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 _EMPTY_TOKENS = {"", "-", "—", "–", "－", "——", "N/A", "n/a", "NA", "不适用", "无", "—"}
 
 _UNITS = (
+    "元/股",
     "百万元",
     "千万元",
     "亿元",
@@ -39,6 +40,7 @@ _UNITS = (
 
 _UNIT_ALIASES = {
     "％": "%",
+    "元/股": "元/股",
     "人民币元": "元",
     "人民币万元": "万元",
     "人民币亿元": "亿元",
@@ -152,14 +154,14 @@ def parse_numeric_cell(value: Any) -> Optional[ParsedNumber]:
         body = body[1:].strip()
     else:
         m = re.match(
-            r"^(.*?)(百分点|百万元|千万元|亿元|万元|千元|元|倍|人|户|股|手|万吨|吨)$",
+            r"^(.*?)(百分点|百万元|千万元|亿元|万元|千元|元/股|元|倍|人|户|股|手|万吨|吨)$",
             body,
         )
         if m and m.group(1).strip():
             body = m.group(1).strip()
             unit = m.group(2)
         else:
-            m = re.match(r"^(百万元|千万元|亿元|万元|千元|元)(.*)$", body)
+            m = re.match(r"^(百万元|千万元|亿元|万元|千元|元/股|元)(.*)$", body)
             if m and m.group(2).strip():
                 unit = m.group(1)
                 body = m.group(2).strip()
@@ -196,6 +198,10 @@ def detect_periods(text: str) -> List[str]:
     """Return canonical period tokens found in a title/header (sorted unique)."""
     text = _normalize_width(text or "")
     found: List[str] = []
+    for m in re.finditer(r"((?:19|20)\d{2})\s*([EAea])(?![A-Za-z])", text):
+        tok = f"{m.group(1)}{m.group(2).upper()}"
+        if tok not in found:
+            found.append(tok)
     for m in _DATE_RE.finditer(text):
         y, mo, d = (int(m.group(i)) for i in (1, 2, 3))
         if 1 <= mo <= 12 and 1 <= d <= 31:
@@ -278,6 +284,15 @@ def _is_numeric_cell(text: str) -> bool:
     return parse_numeric_cell(text) is not None
 
 
+_PERIOD_HEADER_RE = re.compile(
+    r"(?<!\d)(?:19|20)\d{2}\s*(?:[EAea](?![A-Za-z])|年|Q[1-4]|[-/.]\d{1,2})"
+)
+
+
+def _row_has_period_token(row: Sequence[str]) -> bool:
+    return bool(_PERIOD_HEADER_RE.search(" ".join(str(c) for c in row)))
+
+
 def clean_table(
     rows: Sequence[Sequence[Any]],
     *,
@@ -285,6 +300,7 @@ def clean_table(
     page: int,
     table_index: int = 0,
     caption: str = "",
+    header_hint: Optional[Sequence[Any]] = None,
     source_kind: str = "native",
     min_rows: int = 2,
     min_cols: int = 2,
@@ -307,21 +323,58 @@ def clean_table(
     if len(padded) < max(1, int(min_rows)) or len(padded[0]) < max(1, int(min_cols)):
         return None
 
-    # Header detection: first row when it is not numeric and a later row has
-    # at least one numeric cell.  Otherwise all rows are data.
+    # Header detection.  Prefer a header recovered from page text outside the
+    # detected table bbox (PyMuPDF often excludes a header that sits above the
+    # ruled grid).  Otherwise find the genuine header row among leading
+    # non-numeric rows; a lone title row before the real period header must not
+    # be promoted, and a table with no header keeps all rows as data.
     header: List[str] = []
     data_rows = padded
-    if len(padded) >= 2:
+    caption_clean = clean_cell(caption)
+    hint: List[str] = []
+    if header_hint:
+        raw_hint = [clean_cell(c) for c in header_hint]
+        raw_hint = raw_hint + [""] * max(0, width - len(raw_hint))
+        hint = [raw_hint[i] for i in keep_cols] if len(raw_hint) >= width else raw_hint
+    if hint and len(hint) == len(padded[0]) and any(hint):
+        header = hint
+    elif len(padded) >= 2:
         first = padded[0]
         first_numeric = sum(1 for c in first if _is_numeric_cell(c))
         later_numeric = any(
             any(_is_numeric_cell(c) for c in row) for row in padded[1:]
         )
         if first_numeric == 0 and later_numeric:
-            header = first
-            data_rows = padded[1:]
-
-    caption_clean = clean_cell(caption)
+            # Look at leading non-numeric rows up to the first numeric row.
+            lead_end = len(padded)
+            for idx, row in enumerate(padded):
+                if any(_is_numeric_cell(c) for c in row):
+                    lead_end = idx
+                    break
+            candidates = list(range(max(1, lead_end)))
+            chosen = None
+            for idx in candidates:
+                row = padded[idx]
+                if (
+                    sum(1 for c in row if c) >= 2
+                    and _row_has_period_token(row)
+                ):
+                    chosen = idx
+                    break
+            if chosen is None:
+                for idx in candidates:
+                    if sum(1 for c in padded[idx] if c) >= 2:
+                        chosen = idx
+                        break
+            if chosen is not None:
+                header = padded[chosen]
+                data_rows = padded[chosen + 1 :]
+                if not caption_clean and chosen > 0:
+                    title = clean_cell(
+                        " ".join(c for c in padded[chosen - 1] if c)
+                    )
+                    if title:
+                        caption_clean = title
     unit = table_unit_from_text(caption_clean)
     if unit is None and header:
         unit = table_unit_from_text(" ".join(header))
