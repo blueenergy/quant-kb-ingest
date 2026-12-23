@@ -114,12 +114,17 @@ class WeKnoraIngestClient:
     ) -> Dict[str, Any]:
         if not self.kb_id:
             raise WeKnoraIngestError("WEKNORA_KB_ID_PUBLIC not configured")
+        # WeKnora's metadata is map[string]string: Go's JSON decoder rejects
+        # numbers/bools here with "Invalid metadata format".
+        str_metadata = {
+            str(k): ("" if v is None else str(v)) for k, v in metadata.items()
+        }
         resp = self._request(
             "POST",
             f"/knowledge-bases/{self.kb_id}/knowledge/file",
             files={"file": (filename, file_bytes, content_type)},
             data={
-                "metadata": json.dumps(metadata, ensure_ascii=False),
+                "metadata": json.dumps(str_metadata, ensure_ascii=False),
                 "enable_multimodel": "false",
             },
             timeout=timeout,

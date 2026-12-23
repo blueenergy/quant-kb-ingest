@@ -110,7 +110,17 @@ class KbRepository:
         lease_until = now + timedelta(seconds=max(1, int(lease_seconds)))
         query = {
             "$or": [
-                {"status": "queued", "next_attempt_at": {"$lte": now}},
+                {
+                    "$and": [
+                        {"status": "queued"},
+                        {
+                            "$or": [
+                                {"next_attempt_at": {"$exists": False}},
+                                {"next_attempt_at": {"$lte": now}},
+                            ]
+                        },
+                    ]
+                },
                 {"status": "running", "lease_expires_at": {"$lte": now}},
             ]
         }
