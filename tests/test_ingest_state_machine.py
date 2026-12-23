@@ -163,6 +163,11 @@ def test_full_ingest_uploads_body_and_table_companions(tmp_path):
     body_upload = weknora.uploads[0]
     assert body_upload["filename"] == "DOC1_body.pdf"
     assert body_upload["metadata"]["chunk_kind"] == "body"
+    roles = doc["knowledge_roles"]
+    assert roles["body"]["knowledge_id"] == doc["knowledge_id"]
+    assert roles["body"]["sha256"]
+    assert roles["tables"]["2"]["knowledge_id"] == doc["knowledge_ids"][1]
+    assert roles["tables"]["2"]["sha256"]
     table_upload = weknora.uploads[1]
     assert table_upload["filename"] == "DOC1_table_p2.md"
     assert table_upload["metadata"]["chunk_kind"] == "table"

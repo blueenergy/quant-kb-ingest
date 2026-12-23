@@ -348,7 +348,12 @@ class IngestPipeline:
 
     # ── uploads ─────────────────────────────────────────────────────────
     def _roles(self, doc: Mapping[str, Any]) -> Dict[str, Any]:
-        roles = dict(doc.get("knowledge_roles") or {})
+        # Reload the latest roles: body and table uploads save sequentially, so
+        # reusing an older doc snapshot would overwrite earlier roles.
+        doc_id = str(doc.get("doc_id") or "")
+        fresh = self.repo.get_document(doc_id) if doc_id else None
+        source = fresh if fresh is not None else doc
+        roles = dict(source.get("knowledge_roles") or {})
         roles.setdefault("body", {})
         roles.setdefault("tables", {})
         return roles
