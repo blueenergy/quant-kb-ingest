@@ -1,6 +1,7 @@
 __pycache__/
 *.py[cod]
 .venv/
+.venv-ocr/
 .pytest_cache/
 *.egg-info/
 dist/

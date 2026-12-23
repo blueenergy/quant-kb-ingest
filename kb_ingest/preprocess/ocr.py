@@ -197,9 +197,15 @@ class MineruBackend(OCRBackend):
 
 def parse_content_list(output_dir: Path, page_count: int) -> List[OcrPage]:
     """Parse MinerU ``content_list.json`` into per-page text + tables."""
-    files = sorted(Path(output_dir).rglob("content_list.json"))
+    files = sorted(
+        path
+        for path in Path(output_dir).rglob("*content_list.json")
+        if path.name == "content_list.json" or path.name.endswith("_content_list.json")
+    )
     if not files:
-        raise OcrError(f"MinerU output missing content_list.json under {output_dir}")
+        raise OcrError(
+            f"MinerU output missing *content_list.json under {output_dir}"
+        )
     items: Any
     try:
         items = json.loads(files[0].read_text(encoding="utf-8"))

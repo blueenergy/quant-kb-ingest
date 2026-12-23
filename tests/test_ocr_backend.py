@@ -74,6 +74,17 @@ def test_parse_content_list_missing_file(tmp_path):
         parse_content_list(tmp_path, 1)
 
 
+def test_parse_content_list_accepts_mineru_prefixed_output(tmp_path):
+    nested = tmp_path / "out" / "input" / "auto"
+    nested.mkdir(parents=True)
+    (nested / "input_content_list.json").write_text(
+        json.dumps([{"page_idx": 0, "type": "text", "text": "prefixed"}], ensure_ascii=False),
+        encoding="utf-8",
+    )
+    pages = parse_content_list(tmp_path / "out", 1)
+    assert pages[0].text == "prefixed"
+
+
 def test_cache_hit_skips_backend(tmp_path):
     backend = FakeBackend()
     runner = OcrRunner(tmp_path, backend=backend, page_builder=_fake_builder)

@@ -45,6 +45,21 @@ loads its own models on CUDA, so run GPU-heavy work serially
 MinerU is the primary backend (`KB_OCR_BACKEND=mineru`). The worker invokes the
 command from `KB_MINERU_COMMAND` (default
 `mineru -p {input} -o {output} -b pipeline -l ch -d {device}`), parses
-`content_list.json` with page indices, and rebuilds a searchable PDF where
-output page i corresponds to input page i. Set `KB_OCR_FALLBACK_BACKEND` to
-another provider (e.g. `paddle`) once benchmarked on the P0 scanned/table set.
+`content_list.json` (or MinerU 2.7+ prefixed `<stem>_content_list.json`) with
+page indices, and rebuilds a searchable PDF where output page i corresponds to
+input page i. Set `KB_OCR_FALLBACK_BACKEND` to another provider (e.g. `paddle`)
+once benchmarked on the P0 scanned/table set.
+
+### Validated WSL setup (2026-12-23)
+
+- Install MinerU in a separate `.venv-ocr` so torch/transformers do not conflict
+  with the worker venv:
+  `python3 -m venv .venv-ocr && .venv-ocr/bin/pip install 'mineru[pipeline]==2.7.6' six`.
+- Set `KB_MINERU_COMMAND` to the absolute `.venv-ocr/bin/mineru` path and add
+  `--source modelscope` (HuggingFace is unreachable on this host). Use
+  `KB_OCR_FALLBACK_BACKEND=none` unless a second backend is actually installed.
+- MinerU 2.7.6 loads legacy OCR checkpoints; with torch >= 2.6 set
+  `weights_only=False` in both `torch.load` calls in
+  `mineru/model/utils/pytorchocr/base_ocr_v20.py`.
+- User-level pip uses the Aliyun mirror in `~/.config/pip/pip.conf`; mirrors
+  sync most wheels and avoid slow `pypi.org` downloads.
