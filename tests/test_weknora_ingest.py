@@ -120,3 +120,25 @@ def test_reparse_posts_to_knowledge_reparse():
         client.reparse("k-9")
     assert seen["method"] == "POST"
     assert seen["path"].endswith("/knowledge/k-9/reparse")
+
+
+def test_upload_file_recovers_existing_id_on_duplicate_409():
+    def handler(request):
+        if request.url.path.endswith("/auth/login"):
+            return httpx.Response(200, json={"token": "tok"})
+        return httpx.Response(
+            409,
+            json={
+                "code": "duplicate_file",
+                "data": {
+                    "id": "k-existing",
+                    "title": "B01_body.pdf",
+                    "parse_status": "completed",
+                },
+            },
+        )
+
+    with _client(handler) as client:
+        data = client.upload_file(b"abc", "B01_body.pdf", {"doc_id": "B01"})
+    assert data["id"] == "k-existing"
+    assert data["parse_status"] == "completed"

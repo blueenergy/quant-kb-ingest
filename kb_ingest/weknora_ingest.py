@@ -87,8 +87,16 @@ class WeKnoraIngestClient:
             self.login()
         return {"Authorization": f"Bearer {self._token}"}
 
-    def _request(self, method: str, path: str, **kwargs) -> httpx.Response:
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        accepted_statuses: Iterable[int] = (),
+        **kwargs,
+    ) -> httpx.Response:
         self._guard(path)
+        accepted = set(accepted_statuses)
         headers = kwargs.pop("headers", {}) or {}
         headers.update(self._headers())
         resp = self._client.request(method, path, headers=headers, **kwargs)
@@ -96,7 +104,7 @@ class WeKnoraIngestClient:
             self._token = None
             headers.update(self._headers())
             resp = self._client.request(method, path, headers=headers, **kwargs)
-        if resp.status_code >= 400:
+        if resp.status_code >= 400 and resp.status_code not in accepted:
             raise WeKnoraIngestError(
                 f"{method} {path} -> HTTP {resp.status_code}: {resp.text[:500]}"
             )
@@ -122,6 +130,7 @@ class WeKnoraIngestClient:
         resp = self._request(
             "POST",
             f"/knowledge-bases/{self.kb_id}/knowledge/file",
+            accepted_statuses=(409,),
             files={"file": (filename, file_bytes, content_type)},
             data={
                 "metadata": json.dumps(str_metadata, ensure_ascii=False),
@@ -130,6 +139,16 @@ class WeKnoraIngestClient:
             timeout=timeout,
         )
         payload = resp.json()
+        if resp.status_code == 409:
+            if payload.get("code") == "duplicate_file":
+                data = payload.get("data") or {}
+                existing = data.get("id") or data.get("knowledge_id")
+                if existing:
+                    return data
+            raise WeKnoraIngestError(
+                f"POST /knowledge-bases/{self.kb_id}/knowledge/file -> HTTP 409: "
+                f"{resp.text[:500]}"
+            )
         data = payload.get("data") or payload
         knowledge_id = data.get("id") or data.get("knowledge_id")
         if not knowledge_id:
